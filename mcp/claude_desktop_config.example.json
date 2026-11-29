@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "Copy to your client's config path and replace every CHANGE-ME.",
+    "macOS:   ~/Library/Application Support/Claude/claude_desktop_config.json",
+    "Windows: %APPDATA%\\Claude\\claude_desktop_config.json",
+    "Quote any path containing a space. Restart the client fully after editing.",
+    "Never commit this file once it holds real keys -- see github/README.md."
+  ],
+  "mcpServers": {
+    "research-brain": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "CHANGE-ME/research-brain"]
+    },
+    "empirical-brain": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "CHANGE-ME/empirical-brain"]
+    }
+  }
+}

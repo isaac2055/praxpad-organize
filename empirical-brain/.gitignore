@@ -1,0 +1,75 @@
+# ==============================================================
+# Empirical Brain .gitignore
+# Model (2026-07-06 audit): DATA IS IGNORED BY DEFAULT.
+# Only explicitly shareable tiers sync: Data/analysis/ (Tier 2,
+# quasi-identifier-checked) and Outputs/tables/ (aggregates).
+# Read _System/DATA_GOVERNANCE.md before changing anything here.
+# ==============================================================
+
+# --- Obsidian machine-specific state ---
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+# Plugin API keys — never commit these
+.obsidian/plugins/*/data.json
+
+# --- Junk ---
+.trash/
+*.tmp
+Thumbs.db
+.DS_Store
+.netlify/
+# Office owner/lock files (Word/PowerPoint write ~$name.docx while a file is open)
+~$*
+
+# --- Claude Code local state (worktrees are full vault copies) ---
+**/.claude/worktrees/**
+**/.claude/settings.local.json
+
+# ==============================================================
+# DATA GOVERNANCE (see _System/DATA_GOVERNANCE.md §5)
+# ==============================================================
+
+# Tier 0/1 locations — belt
+**/Data/raw/**
+**/Data/deidentified/**
+**/Data/cleaned/**
+**/Identified Data/**
+**/keys/**
+
+# Data file formats ignored EVERYWHERE by default — suspenders.
+# (Loose Qualtrics exports in Studies/, legacy cleaned CSVs, and
+# linkage .rds files were all found in syncable paths, 2026-07-06.)
+*.csv
+*.tsv
+*.sav
+*.rds
+*.rda
+*.RData
+*.xlsx
+*.xls
+# Data archives and payment records (2026-07-06: zipped raw exports and a
+# SONA credit report were found tracked; receipts are financial records)
+*.zip
+**/Study 1 Payment Reciepts.*
+# Medialab raw session data (per-participant run logs + auto-generated
+# import syntax); stimuli/consent images in the same trees still sync
+**/EPA Data for Thomas/**
+**/Medialab Data/**/GRAVITY4_Run.*
+# R session junk
+.Rhistory
+**/.Rhistory
+
+# ...except the explicitly shareable tiers:
+!**/Data/analysis/**/*.csv
+!**/Data/analysis/**/*.rds
+!**/Outputs/tables/**/*.csv
+
+# ...and folder scaffolding / breadcrumb notes (markdown, no data):
+!**/_placeholder.md
+!**/keys/README.md
+
+# Peer-review material: confidential third-party manuscripts + data
+# (naming convention: Reviews/{Journal} Review #{n}/)
+# No trailing slash: the pre-commit hook blocks Reviews/*"Review #"* for files
+# as well as folders, so ignore both or loose notes keep tripping the hook.
+Reviews/*Review #*

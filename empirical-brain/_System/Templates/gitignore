@@ -1,0 +1,78 @@
+# =============================================================================
+# gitignore — Template for Empirical Brain Vault
+# =============================================================================
+# SETUP: Copy this file to your vault root and rename it to exactly ".gitignore"
+# (add the leading dot, remove everything else). Place it next to your
+# .obsidian/ folder and Projects/ folder.
+#
+# PHILOSOPHY:
+#   TRACK: all text/human-authored content (notes, scripts, docs, CSV exports)
+#   EXCLUDE: large binaries, OS junk, machine-generated cache, private data
+# =============================================================================
+
+# ── OS & System Junk ──────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ── Obsidian: Ephemeral / Machine-Specific Files ──────────────────────────────
+# Track: .obsidian/plugins/, themes/, snippets/, app.json, community-plugins.json
+# Exclude: workspace state (machine-specific), caches
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+.obsidian/graph-cache.json
+
+# ── R Binary Data Files ────────────────────────────────────────────────────────
+# Large and reproducible from raw data + scripts.
+**/*.Rds
+**/*.RData
+**/*.rda
+
+# ── SPSS Data Files ────────────────────────────────────────────────────────────
+**/*.sav
+**/*.por
+
+# ── R Session Files ───────────────────────────────────────────────────────────
+.Rhistory
+.RData
+.Ruserdata
+
+# ── renv Library (track renv.lock, NOT the library itself) ────────────────────
+renv/library/
+renv/python/
+renv/staging/
+# renv.lock is intentionally NOT excluded — it IS the reproducibility record
+
+# ── Large Optional Exclusions (uncomment if repo becomes too large) ───────────
+# **/*.pdf
+# **/*.xlsx
+# **/*.xls
+
+# ── Sensitive / Private (add per-project exclusions here) ─────────────────────
+# NEVER commit raw participant data to git. Examples:
+# **/Data/raw/**
+# secrets.R
+# .env
+
+# ── External Archives & Build Artifacts ───────────────────────────────────────
+**/*_goldcopy_*.zip
+**/*.tar.gz
+**/Rplots.pdf
+*~
+
+# =============================================================================
+# WHAT IS TRACKED (everything not excluded):
+#   ✅ All .md notes (projects, studies, measures, meetings, codebooks)
+#   ✅ All .R scripts (pipeline scripts, 99_packages.R, _codex_init.R)
+#   ✅ CSV raw data exports (small, plain text, reproducibility record)
+#   ✅ .qsf Qualtrics exports (plain JSON)
+#   ✅ _System/ documentation
+#   ✅ _Dashboards/
+#   ✅ renv.lock (if project uses renv)
+# =============================================================================
