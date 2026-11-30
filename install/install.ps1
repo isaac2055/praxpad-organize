@@ -97,8 +97,9 @@ Say "  4) Skip"
 $choice = Read-Host "Which? [1]"
 if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "1" }
 
-# Each assistant stores MCP servers in a different place AND a different format.
-# Codex uses TOML; the other two use JSON. Antigravity is Google's, so it lives
+# Nothing is written yet. The good hookup needs a key that does not exist until
+# Obsidian has run once. Each assistant also stores MCP servers in a different
+# place AND format: Codex uses TOML, the other two JSON, and Antigravity lives
 # under the shared Gemini config root rather than a directory of its own.
 $cfg = $null; $kind = "json"
 switch ($choice) {
@@ -107,12 +108,40 @@ switch ($choice) {
   "3" { $cfg = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json" }
 }
 
+# ---- launch Obsidian once ----
+# The MCP plugin generates a per-vault API key and picks a port the first time
+# it runs, and writes both into the vault. Until that happens there is nothing
+# to point an assistant at, so this is the one step that has to wait for you.
+$bridge = ""
+if ($cfg) {
+  $praxDir = Join-Path $Target ".praxpad"
+  New-Item -ItemType Directory -Force -Path $praxDir | Out-Null
+  $bridgeSrc = Join-Path $Here "mcp\obsidian-mcp-bridge.js"
+  if (Test-Path $bridgeSrc) {
+    Copy-Item $bridgeSrc (Join-Path $praxDir "obsidian-mcp-bridge.js") -Force
+    $bridge = Join-Path $praxDir "obsidian-mcp-bridge.js"
+  }
+
+  Say ""
+  Say "Launch Obsidian now"
+  Say "  1. Open each of these as a vault (Open folder as vault):"
+  Say "       $Target\research-brain"
+  Say "       $Target\empirical-brain"
+  Say "  2. Trust the plugins when asked, and make sure"
+  Say "     Semantic Notes Vault MCP is enabled in each."
+  Say ""
+  Read-Host "Press return once both vaults are open and the plugin is on" | Out-Null
+}
+
 if ($cfg -and $DryRun) {
   Warn "dry run: would have added two servers to $cfg (left untouched)"
   $cfg = $null
 }
 
 if ($cfg) {
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Warn "node is not on PATH; the vault bridge needs it (https://nodejs.org)"
+  }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cfg) | Out-Null
 
   # Always keep a copy before editing a file other tools depend on.
@@ -121,25 +150,44 @@ if ($cfg) {
     Say "  backed up -> $(Split-Path -Leaf $cfg).praxpad-backup"
   }
 
-  $servers = [ordered]@{
-    "research-brain"  = (Join-Path $Target "research-brain")
-    "empirical-brain" = (Join-Path $Target "empirical-brain")
+  # The vault bridge if the plugin has run, else a plain filesystem server. The
+  # bridge is much the better of the two -- search, Dataview queries and link
+  # traversal, where a filesystem server only reads and writes files -- but it
+  # cannot work until the plugin has generated a key.
+  function Get-ServerSpec($name) {
+    $vaultDir = Join-Path $Target $name
+    $dataFile = Join-Path $vaultDir ".obsidian\plugins\semantic-vault-mcp\data.json"
+    if ($bridge -and (Test-Path $dataFile)) {
+      try {
+        $d = Get-Content $dataFile -Raw | ConvertFrom-Json
+        if ($d.apiKey -and $d.httpPort) {
+          return @{ command = "node"; args = @($bridge, $d.apiKey, "$($d.httpPort)");
+                    how = "vault bridge on port $($d.httpPort)" }
+        }
+      } catch { }
+    }
+    return @{ command = "npx"
+              args = @("-y","@modelcontextprotocol/server-filesystem",$vaultDir)
+              how = "filesystem only (plugin has not run yet)" }
   }
+
+  $vaults = @("research-brain","empirical-brain")
 
   if ($kind -eq "toml") {
     # No TOML writer here, and rewriting the file from a parsed tree would throw
     # away Codex's own comments. So append only the blocks not already declared.
     $text = if (Test-Path $cfg) { Get-Content $cfg -Raw } else { "" }
     $added = @()
-    foreach ($name in $servers.Keys) {
+    foreach ($name in $vaults) {
       if ($text -match [regex]::Escape("[mcp_servers.$name]")) {
         Say "  $name already declared; left as it is"; continue
       }
-      $path = ($servers[$name] -replace '\\','\\')
-      $text = $text.TrimEnd("`r","`n") + "`n`n[mcp_servers.$name]`ncommand = ""npx""`nargs = [""-y"", ""@modelcontextprotocol/server-filesystem"", ""$path""]`n"
-      $added += $name
+      $spec = Get-ServerSpec $name
+      $argList = ($spec.args | ForEach-Object { '"' + ($_ -replace '\\','\\') + '"' }) -join ", "
+      $text = $text.TrimEnd("`r","`n") + "`n`n[mcp_servers.$name]`ncommand = ""$($spec.command)""`nargs = [$argList]`n"
+      $added += "$name ($($spec.how))"
     }
-    if ($added.Count) { Set-Content -Path $cfg -Value $text -NoNewline; OK ("appended " + ($added -join ", ") + " to $cfg") }
+    if ($added.Count) { Set-Content -Path $cfg -Value $text -NoNewline; OK ($added -join "`n    ") }
     else { Say "  nothing to add" }
   }
   else {
@@ -155,26 +203,25 @@ if ($cfg) {
       }
       if (-not $data.ContainsKey("mcpServers")) { $data["mcpServers"] = @{} }
       $added = @()
-      foreach ($name in $servers.Keys) {
+      foreach ($name in $vaults) {
         # Never replace a server they already have under this name.
         if ($data["mcpServers"].ContainsKey($name)) { Say "  $name already declared; left as it is"; continue }
-        $data["mcpServers"][$name] = @{
-          command = "npx"
-          args    = @("-y","@modelcontextprotocol/server-filesystem",$servers[$name])
-        }
-        $added += $name
+        $spec = Get-ServerSpec $name
+        $data["mcpServers"][$name] = @{ command = $spec.command; args = $spec.args }
+        $added += "$name ($($spec.how))"
       }
       if ($added.Count) {
         $data | ConvertTo-Json -Depth 10 | Set-Content $cfg
-        OK ("added " + ($added -join ", ") + " to $cfg")
+        OK ($added -join "`n    ")
       } else { Say "  nothing to add" }
     }
   }
-  Say "  Quit and reopen the app fully - most only read this at launch."
+  Say "  Quit and reopen the assistant fully - most only read this at launch."
+  Say "  Obsidian must be running for the vault bridge to answer."
 }
 
 Say ""
-Say "Done. Open these as two separate vaults in Obsidian:"
+Say "Done. Your two vaults:"
 Say "  $Target\research-brain"
 Say "  $Target\empirical-brain"
 Say ""

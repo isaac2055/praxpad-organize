@@ -110,21 +110,9 @@ PYCP
 done
 say "  ${DIM}Obsidian asks you to trust plugins on first launch; that prompt is expected.${OFF}"
 
-# ---------- 4. MCP ----------
-# Each assistant keeps its MCP servers in a different place and a different
-# FORMAT. These three paths were read off a machine with all three installed,
-# not guessed:
-#
-#   Claude Desktop  ~/Library/Application Support/Claude/claude_desktop_config.json
-#                   (Linux: ~/.config/Claude/...)          JSON, "mcpServers"
-#   Codex           ~/.codex/config.toml                   TOML, [mcp_servers.x]
-#   Antigravity     ~/.gemini/config/mcp_config.json       JSON, "mcpServers"
-#
-# Antigravity is Google's, so it shares the Gemini config root rather than
-# having a directory of its own; ~/.gemini/antigravity/mcp_config.json is a
-# SYMLINK to the file above. Writing that path with a naive create-and-replace
-# would turn the symlink into a regular file and quietly split one config into
-# two, so everything below writes through the resolved real path.
+# ---------- 4. which assistant ----------
+# Nothing is written yet. The good hookup needs a key that does not exist until
+# Obsidian has run once, so the choice is taken here and acted on in step 6.
 say ""
 say "${BOLD}Connect an assistant${OFF}"
 say "  1) Claude Desktop"
@@ -144,9 +132,144 @@ case "$CHOICE" in
   *) CFG="" ;;
 esac
 
+# ---------- 5. launch Obsidian once ----------
+# The MCP plugin generates a per-vault API key and picks a port the first time
+# it runs, and writes both into the vault. Until that happens there is nothing
+# to point an assistant at, so this is the one step that has to wait for you.
+BRIDGE=""
+if [ -n "$CFG" ]; then
+  mkdir -p "$TARGET/.praxpad"
+  cp "$HERE/mcp/obsidian-mcp-bridge.js" "$TARGET/.praxpad/obsidian-mcp-bridge.js" 2>/dev/null \
+    && BRIDGE="$TARGET/.praxpad/obsidian-mcp-bridge.js"
+
+  say ""
+  say "${BOLD}Launch Obsidian now${OFF}"
+  say "  1. Open each of these as a vault (${DIM}Open folder as vault${OFF}):"
+  say "       $TARGET/research-brain"
+  say "       $TARGET/empirical-brain"
+  say "  2. Trust the plugins when asked, and make sure"
+  say "     ${BOLD}Semantic Notes Vault MCP${OFF} is enabled in each."
+  if [ -n "$OBS" ] && [ "$(uname)" = "Darwin" ] && [ "$DRY" != "1" ]; then
+    open -a "$OBS" 2>/dev/null && say "  ${DIM}(opening Obsidian for you)${OFF}"
+  fi
+  say ""
+  ask "Press return once both vaults are open and the plugin is on."
+fi
+
+# ---------- 6. write the config ----------
 if [ -n "$CFG" ] && [ "$DRY" = "1" ]; then
   warn "dry run: would have added two servers to $CFG (left untouched)"
   CFG=""
+fi
+
+if [ -n "$CFG" ]; then
+  command -v node >/dev/null 2>&1 || warn "node is not on PATH; the vault bridge needs it (https://nodejs.org)"
+  mkdir -p "$(dirname "$CFG")"
+  python3 - "$CFG" "$TARGET" "$KIND" "$BRIDGE" <<'PYMCP'
+import json, os, shutil, sys
+
+cfg, target, kind, bridge = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+# Follow a symlink to the file it points at, so we edit the real config and
+# leave the link in place.
+cfg = os.path.realpath(cfg)
+
+VAULTS = ["research-brain", "empirical-brain"]
+
+
+def plugin_settings(vault_dir):
+    """apiKey and port the MCP plugin wrote on its first run, or None."""
+    path = os.path.join(vault_dir, ".obsidian", "plugins",
+                        "semantic-vault-mcp", "data.json")
+    try:
+        d = json.load(open(path))
+    except Exception:
+        return None
+    key, port = d.get("apiKey"), d.get("httpPort")
+    if key and port and d.get("httpEnabled", True):
+        return {"key": key, "port": port}
+    return None
+
+
+def server_for(name):
+    """The vault bridge if the plugin has run, else a plain filesystem server.
+
+    The bridge is much the better of the two -- it gives search, Dataview
+    queries and link traversal, where a filesystem server only reads and
+    writes files -- but it cannot work until the plugin has generated a key.
+    """
+    vault_dir = os.path.join(target, name)
+    st = plugin_settings(vault_dir)
+    if st and bridge and os.path.exists(bridge):
+        return ({"command": "node", "args": [bridge, st["key"], str(st["port"])]},
+                "vault bridge on port %s" % st["port"])
+    return ({"command": "npx",
+             "args": ["-y", "@modelcontextprotocol/server-filesystem", vault_dir]},
+            "filesystem only (plugin has not run yet)")
+
+
+# Always keep a copy before touching a file somebody else's tools depend on.
+if os.path.exists(cfg):
+    shutil.copy2(cfg, cfg + ".praxpad-backup")
+    print("  backed up -> %s.praxpad-backup" % os.path.basename(cfg))
+
+if kind == "json":
+    data = {}
+    if os.path.exists(cfg):
+        try:
+            data = json.load(open(cfg))
+        except Exception:
+            # Do NOT rename the file: on Antigravity it may be a symlink, and
+            # renaming would move the link rather than the content. The backup
+            # above already protects the original.
+            print("  ! existing config was not valid JSON; the backup holds the original")
+            data = {}
+    servers = data.setdefault("mcpServers", {})
+    added = []
+    for name in VAULTS:
+        # Never replace a server somebody already has under this name. They may
+        # have "research-brain" pointing at a vault of their own, reached some
+        # other way, and overwriting it would break their setup silently.
+        if name in servers:
+            print("  %s already declared; left as it is" % name)
+            continue
+        spec, how = server_for(name)
+        servers[name] = spec
+        added.append("%s (%s)" % (name, how))
+    if added:
+        with open(cfg, "w") as f:
+            json.dump(data, f, indent=2)
+        print("  \033[32m✓\033[0m %s" % "\n    ".join(added))
+        print("    -> %s" % cfg)
+    else:
+        print("  nothing to add")
+
+else:
+    # TOML, and there is no TOML writer in the standard library. Rewriting the
+    # file from a parsed tree would also throw away every comment Codex and the
+    # user have in there. So: append the blocks we need, and only the ones that
+    # are not already declared.
+    text = open(cfg).read() if os.path.exists(cfg) else ""
+    added = []
+    for name in VAULTS:
+        header = "[mcp_servers.%s]" % name
+        if header in text:
+            print("  %s already declared; left as it is" % name)
+            continue
+        spec, how = server_for(name)
+        args = ", ".join(json.dumps(a) for a in spec["args"])
+        block = '\n%s\ncommand = %s\nargs = [%s]\n' % (header, json.dumps(spec["command"]), args)
+        text = text.rstrip("\n") + "\n" + block
+        added.append("%s (%s)" % (name, how))
+    if added:
+        with open(cfg, "w") as f:
+            f.write(text)
+        print("  \033[32m✓\033[0m %s" % "\n    ".join(added))
+        print("    -> %s" % cfg)
+    else:
+        print("  nothing to add")
+PYMCP
+  say "  ${DIM}Quit and reopen the assistant fully — most only read this at launch.${OFF}"
+  say "  ${DIM}Obsidian must be running for the vault bridge to answer.${OFF}"
 fi
 
 if [ -n "$CFG" ]; then
@@ -227,7 +350,7 @@ PYMCP
 fi
 
 say ""
-say "${BOLD}Done.${OFF} Open these as two separate vaults in Obsidian:"
+say "${BOLD}Done.${OFF} Your two vaults:"
 say "  $TARGET/research-brain"
 say "  $TARGET/empirical-brain"
 say ""

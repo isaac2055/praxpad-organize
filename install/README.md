@@ -22,7 +22,25 @@ It will:
 3. Install **Dataview** (dashboards), **obsidian-git** (backup) and
    **Semantic Notes Vault MCP** (serves the vault to an assistant) from their
    GitHub releases, and add them to the vault's enabled-plugins list
-4. **Add** two filesystem MCP servers to your assistant's config
+4. Ask which assistant you use, then **pause** while you open both vaults in
+   Obsidian and switch the MCP plugin on
+5. **Add** one MCP server per vault to that assistant's config
+
+### Why it pauses
+
+The MCP plugin invents a per-vault API key and picks a port the first time it
+runs, and writes both into the vault. Until that has happened there is nothing
+for an assistant to connect to. So the installer waits for you, then reads those
+values and wires up the **vault bridge** — `mcp/obsidian-mcp-bridge.js`, a small
+stdio-to-HTTP shim, which gives an assistant search, Dataview queries and link
+traversal across the vault.
+
+If you skip the pause, it falls back to a plain filesystem server, which can
+only read and write files. It tells you which one each vault got. Re-running the
+installer later will not upgrade an entry that already exists — delete the entry
+first, or point it at the bridge by hand.
+
+The bridge only answers while Obsidian is open, and needs `node` on your PATH.
 
 ### Where that config lives
 
