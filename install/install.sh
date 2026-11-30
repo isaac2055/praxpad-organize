@@ -63,9 +63,13 @@ fi
 # reaches the vault.
 say ""
 say "${BOLD}Plugins${OFF}"
+# The plugin id is the folder name Obsidian expects; it is NOT always the repo
+# name -- the MCP plugin ships as "semantic-vault-mcp" out of a repo called
+# obsidian-mcp-plugin -- so both are listed.
 PLUGINS=(
   "dataview|blacksmithgu/obsidian-dataview|dashboards and queries"
-  "obsidian-git|denolehov/obsidian-git|version control and backup"
+  "obsidian-git|Vinzent03/obsidian-git|version control and backup"
+  "semantic-vault-mcp|aaronsb/obsidian-mcp-plugin|serves the vault to an assistant over MCP"
 )
 install_plugin(){
   local id="$1" repo="$2" vaultdir="$3"
@@ -89,54 +93,136 @@ for v in research-brain empirical-brain; do
     IFS='|' read -r id repo _ <<< "$row"
     install_plugin "$id" "$repo" "$TARGET/$v"
   done
-  printf '[\n  "dataview",\n  "obsidian-git"\n]\n' > "$TARGET/$v/.obsidian/community-plugins.json"
+  # Merge into the enabled list rather than overwriting it: a vault that
+  # already exists may have plugins of its own switched on.
+  python3 - "$TARGET/$v/.obsidian/community-plugins.json" dataview obsidian-git semantic-vault-mcp <<'PYCP'
+import json, os, sys
+path, want = sys.argv[1], sys.argv[2:]
+cur = []
+if os.path.exists(path):
+    try: cur = json.load(open(path))
+    except Exception: cur = []
+if not isinstance(cur, list): cur = []
+for w in want:
+    if w not in cur: cur.append(w)
+json.dump(cur, open(path, 'w'), indent=2)
+PYCP
 done
 say "  ${DIM}Obsidian asks you to trust plugins on first launch; that prompt is expected.${OFF}"
 
 # ---------- 4. MCP ----------
+# Each assistant keeps its MCP servers in a different place and a different
+# FORMAT. These three paths were read off a machine with all three installed,
+# not guessed:
+#
+#   Claude Desktop  ~/Library/Application Support/Claude/claude_desktop_config.json
+#                   (Linux: ~/.config/Claude/...)          JSON, "mcpServers"
+#   Codex           ~/.codex/config.toml                   TOML, [mcp_servers.x]
+#   Antigravity     ~/.gemini/config/mcp_config.json       JSON, "mcpServers"
+#
+# Antigravity is Google's, so it shares the Gemini config root rather than
+# having a directory of its own; ~/.gemini/antigravity/mcp_config.json is a
+# SYMLINK to the file above. Writing that path with a naive create-and-replace
+# would turn the symlink into a regular file and quietly split one config into
+# two, so everything below writes through the resolved real path.
 say ""
 say "${BOLD}Connect an assistant${OFF}"
-say "  1) Claude Code / Claude Desktop"
+say "  1) Claude Desktop"
 say "  2) Codex"
 say "  3) Antigravity"
 say "  4) Skip"
 ask "Which? [1]"
 CHOICE="${REPLY:-1}"
 
-CFG=""
+CFG=""; KIND=""
 case "$CHOICE" in
-  1) CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+  1) KIND="json"
+     CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
      [ "$(uname)" != "Darwin" ] && CFG="$HOME/.config/Claude/claude_desktop_config.json" ;;
-  2) CFG="$HOME/.codex/config.json" ;;
-  3) CFG="$HOME/.antigravity/mcp.json" ;;
+  2) KIND="toml"; CFG="$HOME/.codex/config.toml" ;;
+  3) KIND="json"; CFG="$HOME/.gemini/config/mcp_config.json" ;;
   *) CFG="" ;;
 esac
 
 if [ -n "$CFG" ] && [ "$DRY" = "1" ]; then
-  warn "dry run: would have merged two servers into $CFG (unchanged)"
+  warn "dry run: would have added two servers to $CFG (left untouched)"
   CFG=""
 fi
+
 if [ -n "$CFG" ]; then
   mkdir -p "$(dirname "$CFG")"
-  # Merge rather than overwrite: clobbering an existing config would silently
-  # remove every other server the user already relies on.
-  python3 - "$CFG" "$TARGET" <<'PY'
-import json, os, sys
-cfg, target = sys.argv[1], sys.argv[2]
-data = {}
+  python3 - "$CFG" "$TARGET" "$KIND" <<'PYMCP'
+import json, os, shutil, sys
+
+cfg, target, kind = sys.argv[1], sys.argv[2], sys.argv[3]
+# Follow a symlink to the file it points at, so we edit the real config and
+# leave the link in place.
+cfg = os.path.realpath(cfg)
+
+SERVERS = {
+    "research-brain":  os.path.join(target, "research-brain"),
+    "empirical-brain": os.path.join(target, "empirical-brain"),
+}
+CMD  = "npx"
+ARGS = lambda path: ["-y", "@modelcontextprotocol/server-filesystem", path]
+
+# Always keep a copy before touching a file somebody else's tools depend on.
 if os.path.exists(cfg):
-    try: data = json.load(open(cfg))
-    except Exception:
-        os.rename(cfg, cfg + ".broken")
-        print("  ! existing config was not valid JSON; moved aside as .broken")
-servers = data.setdefault("mcpServers", {})
-for name, folder in (("research-brain", "research-brain"), ("empirical-brain", "empirical-brain")):
-    servers[name] = {"command": "npx",
-                     "args": ["-y", "@modelcontextprotocol/server-filesystem",
-                              os.path.join(target, folder)]}
-json.dump(data, open(cfg, "w"), indent=2)
-print("  \033[32m✓\033[0m wrote %d server(s) to %s" % (len(servers), cfg))
-PY
+    shutil.copy2(cfg, cfg + ".praxpad-backup")
+    print("  backed up -> %s.praxpad-backup" % os.path.basename(cfg))
+
+if kind == "json":
+    data = {}
+    if os.path.exists(cfg):
+        try:
+            data = json.load(open(cfg))
+        except Exception:
+            # Do NOT rename the file: on Antigravity it may be a symlink, and
+            # renaming would move the link rather than the content. The backup
+            # above already protects the original.
+            print("  ! existing config was not valid JSON; starting from the backup copy")
+            data = {}
+    servers = data.setdefault("mcpServers", {})
+    added = []
+    for name, path in SERVERS.items():
+        # Never replace a server somebody already has under this name. They may
+        # have "research-brain" pointing at a vault of their own, reached some
+        # other way, and overwriting it would break their setup silently.
+        if name in servers:
+            print("  %s already declared; left as it is" % name)
+            continue
+        servers[name] = {"command": CMD, "args": ARGS(path)}
+        added.append(name)
+    if added:
+        with open(cfg, "w") as f:
+            json.dump(data, f, indent=2)
+        print("  \033[32m✓\033[0m added %s to %s" % (", ".join(added), cfg))
+    else:
+        print("  nothing to add")
+
+else:
+    # TOML, and there is no TOML writer in the standard library. Rewriting the
+    # file from a parsed tree would also throw away every comment Codex and the
+    # user have in there. So: append the blocks we need, and only the ones that
+    # are not already declared.
+    text = open(cfg).read() if os.path.exists(cfg) else ""
+    added = []
+    for name, path in SERVERS.items():
+        header = "[mcp_servers.%s]" % name
+        if header in text:
+            print("  %s already declared; left as it is" % name)
+            continue
+        args = ", ".join(json.dumps(a) for a in ARGS(path))
+        block = '\n%s\ncommand = %s\nargs = [%s]\n' % (header, json.dumps(CMD), args)
+        text = text.rstrip("\n") + "\n" + block
+        added.append(name)
+    if added:
+        with open(cfg, "w") as f:
+            f.write(text)
+        print("  \033[32m✓\033[0m appended %s to %s" % (", ".join(added), cfg))
+    else:
+        print("  nothing to add")
+PYMCP
   say "  ${DIM}Quit and reopen the app fully — most only read this at launch.${OFF}"
 fi
 

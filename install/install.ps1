@@ -1,6 +1,7 @@
 # Praxpad Organize installer (Windows).
 #
 #   powershell -ExecutionPolicy Bypass -File install\install.ps1
+#   powershell -ExecutionPolicy Bypass -File install\install.ps1 -DryRun
 #
 # Creates the two vaults, installs the Obsidian plugins they rely on, and
 # wires an MCP server into whichever assistant you use.
@@ -8,6 +9,9 @@
 # This script is UNSIGNED, so SmartScreen may warn you. That warning means
 # "nobody paid for a certificate", not "this is unsafe" -- every line is here
 # to read before you run it.
+
+# -DryRun copies the vaults and plugins but never touches an assistant's config.
+param([switch]$DryRun)
 
 $ErrorActionPreference = 'Continue'
 function Say($m){ Write-Host $m }
@@ -52,8 +56,10 @@ else {
 Say ""
 Say "Plugins"
 $plugins = @(
-  @{ id="dataview";     repo="blacksmithgu/obsidian-dataview" },
-  @{ id="obsidian-git"; repo="denolehov/obsidian-git" }
+  @{ id="dataview";           repo="blacksmithgu/obsidian-dataview" },
+  @{ id="obsidian-git";       repo="Vinzent03/obsidian-git" },
+  # The plugin id is the folder Obsidian expects and is not the repo name here.
+  @{ id="semantic-vault-mcp"; repo="aaronsb/obsidian-mcp-plugin" }
 )
 foreach ($v in @("research-brain","empirical-brain")) {
   $pdir = Join-Path $Target "$v\.obsidian\plugins"
@@ -75,7 +81,8 @@ foreach ($v in @("research-brain","empirical-brain")) {
   }
   '[
   "dataview",
-  "obsidian-git"
+  "obsidian-git",
+  "semantic-vault-mcp"
 ]' | Set-Content (Join-Path $Target "$v\.obsidian\community-plugins.json")
 }
 Say "  Obsidian asks you to trust plugins on first launch; that prompt is expected."
@@ -83,38 +90,86 @@ Say "  Obsidian asks you to trust plugins on first launch; that prompt is expect
 # ---------- 4. MCP ----------
 Say ""
 Say "Connect an assistant"
-Say "  1) Claude Code / Claude Desktop"
+Say "  1) Claude Desktop"
 Say "  2) Codex"
 Say "  3) Antigravity"
 Say "  4) Skip"
 $choice = Read-Host "Which? [1]"
 if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "1" }
 
-$cfg = switch ($choice) {
-  "1" { Join-Path $env:APPDATA "Claude\claude_desktop_config.json" }
-  "2" { Join-Path $HOME ".codex\config.json" }
-  "3" { Join-Path $HOME ".antigravity\mcp.json" }
-  default { $null }
+# Each assistant stores MCP servers in a different place AND a different format.
+# Codex uses TOML; the other two use JSON. Antigravity is Google's, so it lives
+# under the shared Gemini config root rather than a directory of its own.
+$cfg = $null; $kind = "json"
+switch ($choice) {
+  "1" { $cfg = Join-Path $env:APPDATA "Claude\claude_desktop_config.json" }
+  "2" { $cfg = Join-Path $env:USERPROFILE ".codex\config.toml"; $kind = "toml" }
+  "3" { $cfg = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json" }
+}
+
+if ($cfg -and $DryRun) {
+  Warn "dry run: would have added two servers to $cfg (left untouched)"
+  $cfg = $null
 }
 
 if ($cfg) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cfg) | Out-Null
-  # Merge, never overwrite: clobbering this file would remove every other
-  # server the user already depends on.
-  $data = @{}
+
+  # Always keep a copy before editing a file other tools depend on.
   if (Test-Path $cfg) {
-    try { $data = Get-Content $cfg -Raw | ConvertFrom-Json -AsHashtable }
-    catch { Move-Item $cfg "$cfg.broken" -Force; Warn "existing config was not valid JSON; moved aside as .broken" }
+    Copy-Item $cfg "$cfg.praxpad-backup" -Force
+    Say "  backed up -> $(Split-Path -Leaf $cfg).praxpad-backup"
   }
-  if (-not $data.ContainsKey("mcpServers")) { $data["mcpServers"] = @{} }
-  foreach ($v in @("research-brain","empirical-brain")) {
-    $data["mcpServers"][$v] = @{
-      command = "npx"
-      args = @("-y","@modelcontextprotocol/server-filesystem",(Join-Path $Target $v))
+
+  $servers = [ordered]@{
+    "research-brain"  = (Join-Path $Target "research-brain")
+    "empirical-brain" = (Join-Path $Target "empirical-brain")
+  }
+
+  if ($kind -eq "toml") {
+    # No TOML writer here, and rewriting the file from a parsed tree would throw
+    # away Codex's own comments. So append only the blocks not already declared.
+    $text = if (Test-Path $cfg) { Get-Content $cfg -Raw } else { "" }
+    $added = @()
+    foreach ($name in $servers.Keys) {
+      if ($text -match [regex]::Escape("[mcp_servers.$name]")) {
+        Say "  $name already declared; left as it is"; continue
+      }
+      $path = ($servers[$name] -replace '\\','\\')
+      $text = $text.TrimEnd("`r","`n") + "`n`n[mcp_servers.$name]`ncommand = ""npx""`nargs = [""-y"", ""@modelcontextprotocol/server-filesystem"", ""$path""]`n"
+      $added += $name
+    }
+    if ($added.Count) { Set-Content -Path $cfg -Value $text -NoNewline; OK ("appended " + ($added -join ", ") + " to $cfg") }
+    else { Say "  nothing to add" }
+  }
+  else {
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+      Warn "This step needs PowerShell 7+ (ConvertFrom-Json -AsHashtable)."
+      Warn "Install it with:  winget install Microsoft.PowerShell   then rerun in 'pwsh'."
+      Warn "Your vaults and plugins are already installed; only the MCP hookup is skipped."
+    } else {
+      $data = @{}
+      if (Test-Path $cfg) {
+        try { $data = Get-Content $cfg -Raw | ConvertFrom-Json -AsHashtable }
+        catch { Warn "existing config was not valid JSON; the backup above holds the original"; $data = @{} }
+      }
+      if (-not $data.ContainsKey("mcpServers")) { $data["mcpServers"] = @{} }
+      $added = @()
+      foreach ($name in $servers.Keys) {
+        # Never replace a server they already have under this name.
+        if ($data["mcpServers"].ContainsKey($name)) { Say "  $name already declared; left as it is"; continue }
+        $data["mcpServers"][$name] = @{
+          command = "npx"
+          args    = @("-y","@modelcontextprotocol/server-filesystem",$servers[$name])
+        }
+        $added += $name
+      }
+      if ($added.Count) {
+        $data | ConvertTo-Json -Depth 10 | Set-Content $cfg
+        OK ("added " + ($added -join ", ") + " to $cfg")
+      } else { Say "  nothing to add" }
     }
   }
-  $data | ConvertTo-Json -Depth 10 | Set-Content $cfg
-  OK "wrote MCP servers to $cfg"
   Say "  Quit and reopen the app fully - most only read this at launch."
 }
 
