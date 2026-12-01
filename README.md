@@ -91,3 +91,8 @@ MIT. Use it, fork it, strip the bits you do not want.
 It is published free because it is not the product — the hosted engine at
 [praxpad.com](https://praxpad.com) is. If this saves you a weekend, that is the entire
 intention.
+
+## Setting it up by hand
+
+If you would rather not run someone else's script, [MANUAL-SETUP.md](MANUAL-SETUP.md)
+has every step the installer takes, in order, with the reasoning.
